@@ -1,0 +1,246 @@
+[12:14 AM, 10/13/2025] Akkavva😏: <!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Document Forgery Detection — Frontend Demo</title>
+  <style>
+    :root{--accent:#0b74de;--bg:#f6f8fb;--card:#ffffff;--muted:#6b7280}
+    body{font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;padding:24px;background:var(--bg);color:#111}
+    .container{max-width:980px;margin:0 auto}
+    h1{font-size:20px;margin:0 0 6px}
+    p.lead{color:var(--muted);margin:0 0 18px}
+    .card{background:var(--card);padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(12,22,39,0.06);margin-bottom:16px}
+    .row{display:flex;gap:12px;align-items:flex-start}
+    .col{flex:1}
+    .preview{width:100%;height:420px;background:#eef2f7;border-radius:8px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+    canvas, img.preview-img{max-width:100%;height:auto;display:block}
+    .btn{background:var(--accent);color:#fff;padding:8px 12px;border-radius:8px;border:none;cursor:pointer}
+    .btn.secondary{background:transparent;color:var(--accent);border:1px solid rgba(11,116,222,0.12)}
+    .small{font-size:13px;color:var(--muted)}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+    .meta{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
+    .meta .stat{background:#f4f7fb;padding:8px 10px;border-radius:8px;font-size:13px}
+    .warning{color:#b45309;background:#fff7ed;padding:8px;border-radius:8px}
+    footer{margin-top:8px;color:var(--muted);font-size:13px}
+    code{background:#f3f4f6;padding:3px 6px;border-radius:6px;font-family:monospace}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Document Forgery Detection — Frontend demo</h1>
+      <p class="lead">This single-file demo performs client-side heuristics (Error-Level Analysis, EXIF checks, and simple metadata) to highlight possible tampering in images of documents. Works entirely in your browser — no files are uploaded.</p>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <input id="fileInput" type="file" accept="image/*" />
+        <button id="analyzeBtn" class="btn" disabled>Run Analysis</button>
+        <button id="downloadEla" class="btn secondary" disabled>Download ELA</button>
+        <label class="small" style="margin-left:auto">JPEG quality for ELA: <input id="quality" type="range" min="0.3" max="0.95" step="0.05" value="0.9" style="vertical-align:middle"/></label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <div class="col">
+          <div class="preview card" id="previewArea"> <span class="small">Upload an image to start</span></div>
+          <div class="controls">
+            <label class="small"><input type="checkbox" id="showHeat" checked/> Show heatmap</label>
+            <label class="small"><input type="checkbox" id="amplify" checked/> Amplify diff (ELA)</label>
+            <label class="small"><input type="checkbox" id="grayscale"/> Grayscale ELA</label>
+          </div>
+        </div>
+        <div style="width:320px">
+          <div class="card">
+            <strong>Analysis results</strong>
+            <div class="meta" id="meta"></div>
+            <div id="scoreBox" style="margin-top:8px"></div>
+            <div id="notes" style="margin-top:8px"></div>
+          </div>
+          <div class="card" style="margin-top:12px">
+            <strong>How it works</strong>
+            <ol style="padding-left:16px;margin:8px 0">
+              <li class="small">Error Level Analysis (ELA): recompresses as JPEG and highlights areas that changed — edits often show up as differences.</li>
+              <li class="small">Metadata/EXIF checks: looks for missing or inconsistent EXIF data (may be stripped by some apps).</li>
+              <li class="small">Heuristics are not definitive — this is an assistive tool, not forensic-grade.</li>
+            </ol>
+            <div class="small"><strong>Note:</strong> PDFs and multi-page scans are not analyzed here — convert to an image first.</div>
+          </div>
+        </div>
+      </div>
+      <footer>Demo — client-side only. Forensic confirmation requires original device files and professional tools.</footer>
+    </div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/npm/exif-js"></script>
+<script>
+// Helper utilities
+const fileInput = document.getElementById('fileInput');
+const analyzeBtn = document.getElementById('analyzeBtn');
+const previewArea = document.getElementById('previewArea');
+const metaDiv = document.getElementById('meta');
+const notes = document.getElementById('notes');
+const scoreBox = document.getElementById('scoreBox');
+const downloadEla = document.getElementById('downloadEla');
+const qualityRange = document.getElementById('quality');
+let lastElaDataUrl = null;
+let originalImg = null;
+
+fileInput.addEventListener('change', async (e)=>{
+  const f = e.target.files && e.target.files[0];
+  reset();
+  if(!f) return;
+  if(!f.type.startsWith('image/')){
+    previewArea.innerHTML = '<div class="warning">Only images supported. Convert PDF pages to PNG/JPEG first.</div>';
+    return;
+  }
+  const url = URL.createObjectURL(f);
+  const img = new Image();
+  img.onload = ()=>{
+    originalImg = img;
+    previewArea.innerHTML = '';
+    img.className = 'preview-img';
+    previewArea.appendChild(img);
+    analyzeBtn.disabled = false;
+    downloadEla.disabled = true;
+    showMeta(f, img);
+  };
+  img.src = url;
+});
+
+function reset(){
+  metaDiv.innerHTML='';
+  notes.innerHTML='';
+  scoreBox.innerHTML='';
+  previewArea.innerHTML = '<span class="small">Upload an image to start</span>';
+  analyzeBtn.disabled = true;
+  downloadEla.disabled = true;
+  lastElaDataUrl = null;
+  originalImg = null;
+}
+
+function showMeta(file, img){
+  // Basic metadata
+  const sizeKb = (file.size/1024).toFixed(1)+' KB';
+  const dims = img.naturalWidth + ' × ' + img.naturalHeight;
+  metaDiv.innerHTML = `\n    <div class="stat">File: <div style="font-weight:600">${file.name}</div></div>\n    <div class="stat">Type: ${file.type}</div>\n    <div class="stat">Size: ${sizeKb}</div>\n    <div class="stat">Dimensions: ${dims}</div>\n  `;
+  // Try EXIF
+  try{
+    EXIF.getData(file, function(){
+      const all = EXIF.getAllTags(this);
+      if(Object.keys(all).length===0){
+        const el = document.createElement('div'); el.className='stat'; el.textContent='EXIF: none or stripped'; metaDiv.appendChild(el);
+      } else {
+        const el = document.createElement('div'); el.className='stat'; el.innerHTML='EXIF present — camera: '+(all.Make||'unknown')+' '+(all.Model||''); metaDiv.appendChild(el);
+      }
+    });
+  }catch(err){
+    const el = document.createElement('div'); el.className='stat'; el.textContent='EXIF: (error reading)'; metaDiv.appendChild(el);
+  }
+}
+
+analyzeBtn.addEventListener('click', async ()=>{
+  if(!originalImg) return;
+  analyzeBtn.disabled = true;
+  notes.innerHTML = '<div class="small">Running ELA — this may take a moment for large images.</div>';
+  await runELA(originalImg, parseFloat(qualityRange.value));
+  analyzeBtn.disabled = false;
+});
+
+async function runELA(img, quality){
+  // Create canvases
+  const w = img.naturalWidth; const h = img.naturalHeight;
+  const canvasOrig = document.createElement('canvas'); canvasOrig.width = w; canvasOrig.height = h;
+  const ctxOrig = canvasOrig.getContext('2d'); ctxOrig.drawImage(img,0,0);
+  // Recompress to JPEG
+  const dataUrlJpeg = canvasOrig.toDataURL('image/jpeg', quality);
+  // Load recompressed image
+  const recompressed = await loadImage(dataUrlJpeg);
+  const canvasRe = document.createElement('canvas'); canvasRe.width = w; canvasRe.height = h;
+  const ctxRe = canvasRe.getContext('2d'); ctxRe.drawImage(recompressed,0,0);
+  // Get image data
+  let origData = ctxOrig.getImageData(0,0,w,h).data;
+  let reData = ctxRe.getImageData(0,0,w,h).data;
+  // Compute difference image
+  const diffCanvas = document.createElement('canvas'); diffCanvas.width = w; diffCanvas.height = h;
+  const diffCtx = diffCanvas.getContext('2d');
+  const diffImage = diffCtx.createImageData(w,h);
+  let maxDiff = 0;
+  for(let i=0;i<origData.length;i+=4){
+    const rDiff = Math.abs(origData[i]-reData[i]);
+    const gDiff = Math.abs(origData[i+1]-reData[i+1]);
+    const bDiff = Math.abs(origData[i+2]-reData[i+2]);
+    const lum = Math.round((rDiff+gDiff+bDiff)/3);
+    diffImage.data[i]=lum; diffImage.data[i+1]=lum; diffImage.data[i+2]=lum; diffImage.data[i+3]=255;
+    if(lum>maxDiff) maxDiff=lum;
+  }
+  // Amplify differences (user option)
+  const amplify = document.getElementById('amplify').checked ? 8 : 1;
+  for(let i=0;i<diffImage.data.length;i+=4){
+    let v = diffImage.data[i]*amplify;
+    if(v>255) v=255;
+    diffImage.data[i]=v; diffImage.data[i+1]=v; diffImage.data[i+2]=v;
+  }
+  diffCtx.putImageData(diffImage,0,0);
+  // Optionally grayscale
+  if(document.getElementById('grayscale').checked){
+    // already grayscale
+  } else {
+    // create heatmap overlay: map gray -> color
+    applyHeatmap(diffCanvas);
+  }
+  // Show results
+  previewArea.innerHTML = '';
+  const container = document.createElement('div');
+  container.style.display='grid'; container.style.gridTemplateColumns='1fr 1fr'; container.style.gap='8px';
+  const origImgEl = document.createElement('img'); origImgEl.src = canvasOrig.toDataURL(); origImgEl.className='preview-img';
+  const elaImgEl = document.createElement('img'); elaImgEl.src = diffCanvas.toDataURL(); elaImgEl.className='preview-img';
+  container.appendChild(origImgEl);
+  if(document.getElementById('showHeat').checked) container.appendChild(elaImgEl);
+  previewArea.appendChild(container);
+
+  lastElaDataUrl = diffCanvas.toDataURL('image/png');
+  downloadEla.disabled = false;
+
+  // Simple scoring heuristic: percent of pixels above a small threshold
+  const threshold = 16; // pixel intensity considered changed
+  let changedCount=0; const totalPixels = (w*h);
+  const diffPixels = diffCtx.getImageData(0,0,w,h).data;
+  for(let i=0;i<diffPixels.length;i+=4){ if(diffPixels[i]>threshold) changedCount++; }
+  const changedPct = (changedCount/totalPixels)*100;
+  let verdict='Likely original (low differences)';
+  if(changedPct>2 && changedPct<=6) verdict='Possible edits — review highlighted regions';
+  if(changedPct>6) verdict='High differences — image may have been edited';
+  scoreBox.innerHTML = <div class="small">Changed pixels: <strong>${changedPct.toFixed(2)}%</strong></div><div style="margin-top:6px;font-weight:600">Verdict: ${verdict}</div>;
+  notes.innerHTML = <div class="small">Max per-pixel diff: ${maxDiff}. Threshold used: ${threshold}. ELA quality setting: ${quality}</div>;
+}
+
+function applyHeatmap(canvas){
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  const data = ctx.getImageData(0,0,w,h);
+  for(let i=0;i<data.data.length;i+=4){
+    const v = data.data[i]; // gray
+    // map gray to color (simple gradient from transparent -> yellow -> red)
+    const alpha = Math.min(255, Math.round(v));
+    // color mapping
+    const r = Math.min(255, Math.round((v/255)*255));
+    const g = Math.min(255, Math.round((1 - Math.abs((v/255)-0.5))*255*0.8));
+    const b = 30;
+    // mix with original gray to keep structure
+    data.data[i] = r;
+    data.data[i+1] = g;
+    data.data[i+2] = b;
+    data.data[i+3] = alpha;
+  }
+  ctx.putImageData(data,0,0);
+}
+
+function loadImage(dataUrl){
+  return new Promise((res,rej)=>{ const im=new Image(); im.onload=()=>res(im); im.onerror=rej; im.src=dataUrl; });
+}
+
+downloadEla.addEventListener('click', ()=>{
+  if(!lastElaDataUrl) return;
+  const a = document.createElement('a'); a.href = lastElaDataUrl; a.download = 'ela.png'; document.body.appendChild(a); a.click(); a.remove();
+});
+
+</script>
+</body>
+</html>
